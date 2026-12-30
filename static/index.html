@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SaringAman Command Center v2.0</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
+    header { background: #1e293b; padding: 16px 24px; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; align-items: center; }
+    main { max-width: 1080px; margin: 24px auto; padding: 0 20px; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    input, button { padding: 8px 12px; border-radius: 6px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; }
+    button { background: #2563eb; border-color: #2563eb; cursor: pointer; font-weight: 600; }
+    button:hover { background: #1d4ed8; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .stat { background: #0f172a; padding: 12px; border-radius: 8px; border: 1px solid #334155; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .URGENT { background: #991b1b; color: #fecaca; }
+    .SPOTCHECK { background: #92400e; color: #fde68a; }
+    .ARCHIVE { background: #1e40af; color: #bfdbfe; }
+    .UNFLAGGED { background: #334155; color: #cbd5e1; }
+    .muted { color: #94a3b8; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #334155; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <strong>SaringAman Command Center v2.0</strong>
+      <div class="muted">Hybrid Content Safety Triage &amp; Cryptographic Evidence</div>
+    </div>
+    <div id="auth-status" class="muted">Not signed in</div>
+  </header>
+  <main>
+    <div id="login-card" class="card">
+      <h3>Sign In</h3>
+      <form id="login-form">
+        <input id="username" placeholder="Username" required autocomplete="username" />
+        <input id="password" type="password" placeholder="Password" required autocomplete="current-password" />
+        <button type="submit">Login</button>
+      </form>
+      <p id="login-error" class="muted"></p>
+    </div>
+
+    <div id="dashboard" style="display:none;">
+      <div class="card">
+        <h3>Metrics</h3>
+        <div id="metrics" class="grid"></div>
+      </div>
+      <div class="card">
+        <h3>Cases (PII-Redacted)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Queue</th>
+              <th>Severity</th>
+              <th>AI Flag</th>
+              <th>Human</th>
+              <th>Redacted Text</th>
+            </tr>
+          </thead>
+          <tbody id="cases-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </main>
+  <script>
+    let token = null;
+    const el = (tag, text, cls) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = String(text);
+      if (cls) node.className = cls;
+      return node;
+    };
+
+    document.getElementById("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("login-error");
+      err.textContent = "";
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            username: document.getElementById("username").value,
+            password: document.getElementById("password").value,
+          }),
+        });
+        if (!res.ok) {
+          err.textContent = "Login failed.";
+          return;
+        }
+        const data = await res.json();
+        token = data.access_token;
+        document.getElementById("auth-status").textContent = `${data.username} (${data.role})`;
+        document.getElementById("login-card").style.display = "none";
+        document.getElementById("dashboard").style.display = "block";
+        await loadCases();
+      } catch {
+        err.textContent = "Network error.";
+      }
+    });
+
+    async function loadCases() {
+      const res = await fetch("/api/cases", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      const m = data.metrics;
+      const metricsDiv = document.getElementById("metrics");
+      metricsDiv.replaceChildren(
+        statCard("Total Ingested", m.total_ingested),
+        statCard("Pre-Filter Reduction", `${m.prefilter_reduction_rate_pct}%`),
+        statCard("Urgent Queue", m.queue_counts.URGENT),
+        statCard("AI Mistake Rate", `${m.ai_mistake_rate_pct}%`),
+      );
+      const tbody = document.getElementById("cases-body");
+      tbody.replaceChildren();
+      for (const c of data.cases) {
+        const tr = document.createElement("tr");
+        const qTd = document.createElement("td");
+        qTd.appendChild(el("span", c.routed_queue, `badge ${c.routed_queue}`));
+        tr.append(
+          el("td", c.item_id),
+          qTd,
+          el("td", c.severity_score),
+          el("td", `${c.ai_flag} (${c.ai_confidence})`),
+          el("td", c.human_flag),
+          el("td", c.redacted_text),
+        );
+        tbody.appendChild(tr);
+      }
+    }
+
+    function statCard(label, value) {
+      const box = el("div", undefined, "stat");
+      box.append(el("div", label, "muted"), el("strong", value));
+      return box;
+    }
+  </script>
+</body>
+</html>
