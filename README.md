@@ -1,76 +1,50 @@
 # SaringAman v2.0
 
-Sistem *triage* keamanan konten hibrida berbasis kolaborasi manusia–AI dan kriptografi bukti, diimplementasikan berdasarkan *PROPOSAL TEKNIS SOFTWARE DEVELOPMENT* (Tech League 2026/2027 — GDGoC IPB University).
+Hybrid content safety triage and cryptographic evidence system implementing the architecture from *PROPOSAL TEKNIS SOFTWARE DEVELOPMENT* (Tech League 2026/2027 — GDGoC IPB University).
 
-SaringAman menempatkan AI sebagai asisten penyortir konteks awal, sementara keputusan akhir (`human_flag`) dan eskalasi bukti ke kanal resmi (Guru BK, Aduan Konten Komdigi, atau Patroli Siber) tetap dikendalikan sepenuhnya oleh moderator manusia dengan perlindungan kriptografi berlapis.
+## Architecture Overview
 
-## Arsitektur & Fitur Utama
+1. **UU PDP PII Redaction (`saringaman/privacy.py`)** — Redacts emails, Indonesian/international phone numbers, 16-digit NIK, IPv4 addresses, URL query tokens, and `@mentions` from both the message and surrounding context lines before AI invocation or API display. Role-scoped sanitizers prevent raw identity, ciphertext, or OSINT from leaking through list/ingest responses.
+2. **Normalized Aho-Corasick Detection (`saringaman/detection.py`)** — Normalizes zero-width characters, leetspeak, obfuscated separators, repeated letters, and single-letter splits with word-boundary filtering to reduce false positives (e.g., `bom` inside `abominasi`). Clean messages skip AI (`UNFLAGGED`). Tracks repeat-sender patterns using SHA-256 sender keys.
+3. **Real AI Context Classifier (`saringaman/ai_classifier.py`)** — Uses `httpx` to call an OpenAI-compatible or Gemini REST API with strict JSON schema validation, confidence thresholding (`< 0.70` downgraded to `AMBIGUOUS_CONTEXT`), and recent `FALSE_FLAG` human corrections as few-shot examples. Never fabricates confidence scores: when unconfigured or unreachable, it fails safe to `AMBIGUOUS_CONTEXT` (`confidence=0.0`).
+4. **Moderation Queue (`saringaman/queue_manager.py`)** — Deterministic disguised-recruitment override forces `GAMING_OR_EDU`/`EDGY_JOKE_OR_MEME` with override signals to `AMBIGUOUS_CONTEXT` (`SPOTCHECK`). High-confidence `GAMING_OR_EDU` without overrides routes to `ARCHIVE` with configurable 5–10% random audit sampling (default `7.5%`). `SUPPORT_OR_RECRUITMENT` routes to `URGENT` backed by a `heapq` Max-Heap priority queue ordered by severity score.
+5. **Cryptographic Vault (`saringaman/crypto.py`, `saringaman/owner_signer.py`)** —
+   - **AES-256-GCM Keyring**: random 96-bit nonces per record, AAD binding (`saringaman:v2.0:<item_id>:<key_id>`), and versioned key rotation with re-encryption.
+   - **Off-Server Ed25519 Signing**: the server stores **only public keys**. The owner signs SHA-256 digests locally via `python -m saringaman.owner_signer`.
+   - **Decoy Honeytoken Tripwire**: signatures made with registered decoy keys trigger `COMPROMISED_DECOY_USED` and record a critical audit alert.
+   - **Hash-Chained Audit Log**: every security and moderation event is SHA-256 chained (`prev_hash` + canonical JSON).
+6. **SSRF-Hardened Passive OSINT (`saringaman/osint.py`)** — Runs only after human `TRUE_FLAG`. Blocks internal/private/loopback/link-local/reserved/CGNAT/IPv4-mapped IPv6 targets, disables redirects, caps response bytes, minimizes collected data (domain only, no MD5 Gravatar / CLI enumeration commands), and keeps outbound lookups opt-in (`SARINGAMAN_ENABLE_EXTERNAL_OSINT=false` by default).
+7. **Database Persistence (`saringaman/db.py`, `migrations/`)** — Supports PostgreSQL/Supabase (`postgresql://...` via `psycopg`) and SQLite (`sqlite:///...`) with versioned SQL migrations, transactional verdict + decision logging, and persistent hash-chained audit logs.
+8. **API Security (`saringaman/security.py`, `saringaman/app.py`)** — `scrypt` password hashing, HMAC-SHA256 signed bearer tokens, RBAC (`viewer`, `ingestor`, `moderator`, `admin`, `owner`), sliding-window rate limiting, strict Pydantic validation, and security response headers.
 
-1. **Redaksi PII & Privasi Data (`saringaman/privacy.py`)**
-   - Menyamarkan email, nomor telepon Indonesia/internasional (termasuk spasi/tanda hubung), NIK 16 digit, alamat IPv4, *query string* URL, dan `@mention` sesuai prinsip UU PDP No. 27 Tahun 2022.
-   - Redaksi diterapkan pada **pesan utama maupun baris konteks** sebelum dikirim ke API AI atau ditampilkan di respons API.
-   - `sanitize_case_for_response()` memastikan *endpoint* daftar dan ingest tidak pernah membocorkan identitas asli, *ciphertext*, maupun hasil OSINT.
+## Quick Start
 
-2. **Mesin Deteksi Aho-Corasick Ternormalisasi (`saringaman/detection.py`)**
-   - Menormalisasi karakter *zero-width*, *leetspeak* (contoh: `l3d4k1n`, `b0m`, `g4bung grup`), pemisah tersamar (`b.o.m`), huruf berulang (`booom`), dan spasi antar huruf tunggal.
-   - Menggunakan pemeriksaan batas kata (*word boundary*) untuk menekan *false positive* (contoh: kata `bom` tidak lagi cocok dengan `abominasi`).
-   - Pesan bersih (*zero hits* dan tanpa sinyal *override*) langsung melewati jalur cepat (`UNFLAGGED`) tanpa memanggil API AI.
-   - Melacak pola pengirim berulang (`RepeatSenderTracker`) menggunakan *hash* SHA-256.
+```bash
+# 1. Generate off-server owner Ed25519 keypair (KEEP PRIVATE KEY OFF-SERVER!)
+python3 -m saringaman.owner_signer keygen --out-dir ./owner_keys
 
-3. **Klasifikasi Konteks AI Nyata (`saringaman/ai_classifier.py`)**
-   - Integrasi HTTP langsung melalui `httpx` untuk API **OpenAI-compatible** dan **Google Gemini REST API**, lengkap dengan *timeout*, *retry*, validasi skema JSON ketat, serta *few-shot feedback* dari koreksi `FALSE_FLAG` moderator sebelumnya.
-   - Skor keyakinan `< 0.70` otomatis diturunkan menjadi `AMBIGUOUS_CONTEXT`.
-   - Tidak ada skor keyakinan palsu: bila kunci API belum dikonfigurasi atau layanan AI gagal, sistem otomatis *fail-safe* ke `AMBIGUOUS_CONTEXT` (`confidence=0.0`) agar ditinjau manusia.
+# 2. Run the end-to-end proof of concept
+python3 proof_of_concept.py
 
-4. **Antrean Moderasi & Audit Acak (`saringaman/queue_manager.py`)**
-   - **Override Rekrutmen Tersamar:** Pesan berkategori `GAMING_OR_EDU` atau `EDGY_JOKE_OR_MEME` yang membawa tautan undangan eksternal, tag berkode (`#tcc`, `#nsbm`, `#lonewolf`), atau pola pengirim berulang otomatis dinaikkan ke `AMBIGUOUS_CONTEXT` (`SPOTCHECK`).
-   - **Max-Heap Priority Queue:** Seluruh item `SUPPORT_OR_RECRUITMENT` masuk ke antrean `URGENT` dan diurutkan berdasarkan skor keparahan (*severity score* 0–100) menggunakan `heapq`.
-   - **Audit Acak 5–10%:** Item `GAMING_OR_EDU` berkeyakinan tinggi tanpa sinyal *override* masuk ke `ARCHIVE`, dengan pengambilan sampel acak 5–10% (bawaan `7.5%`) ke `SPOTCHECK`.
+# 3. Run the automated test suite
+python3 -m unittest discover -s tests -v
 
-5. **Brankas Kriptografi & Audit Berantai (`saringaman/crypto.py`, `saringaman/owner_signer.py`)**
-   - **AES-256-GCM Keyring:** *Nonce* acak 96-bit unik per catatan, pengikatan AAD (`saringaman:v2.0:<item_id>:<key_id>`) untuk mencegah pemindahan *ciphertext* antar kasus, serta rotasi kunci berversi dengan opsi enkripsi ulang.
-   - **Tanda Tangan Ed25519 di Luar Server:** Server **hanya menyimpan kunci publik**. Kunci privat asli pemilik tetap disimpan luring di perangkat *owner* dan digunakan lewat CLI `saringaman.owner_signer`.
-   - **Decoy Honeytoken Tripwire:** Tanda tangan menggunakan kunci umpan yang terdaftar langsung ditolak dengan status `COMPROMISED_DECOY_USED` dan mencatat peringatan kritis ke log audit.
-   - **Hash-Chained Audit Log:** Setiap peristiwa keamanan dan moderasi dirantai dengan SHA-256 (`prev_hash` + JSON kanonik) sehingga manipulasi satu entri pun dapat terdeteksi.
+# 4. Run the FastAPI server
+uvicorn app:app --reload
+```
 
-6. **OSINT Pasif Aman dari SSRF (`saringaman/osint.py`)**
-   - Hanya dijalankan setelah verifikasi manusia `TRUE_FLAG`.
-   - Memblokir alamat *loopback*, privat, *link-local*, *reserved*, *multicast*, *unspecified*, CGNAT (`100.64.0.0/10`), IPv4-mapped IPv6 (`::ffff:127.0.0.1`), `localhost`/`.local`/`.internal`/metadata *cloud*, skema non-HTTP(S), kredensial pada URL, dan *port* non-standar.
-   - Mematikan *redirect* HTTP, membatasi ukuran respons, meminimalkan data yang dikumpulkan (hanya menyimpan domain email, tanpa MD5 Gravatar atau perintah CLI enumerasi), dan menonaktifkan *lookup* eksternal secara bawaan (`SARINGAMAN_ENABLE_EXTERNAL_OSINT=false`).
+## Signing a Case Digest Off-Server
 
-7. **Basis Data Persisten (`saringaman/db.py`, `migrations/`)**
-   - Mendukung **PostgreSQL / Supabase** (`postgresql://...` melalui `psycopg`) untuk produksi dan **SQLite** (`sqlite:///...`) untuk pengembangan lokal maupun pengujian otomatis.
-   - Dilengkapi migrasi SQL berversi, transaksi atomik untuk keputusan moderasi (`moderation_decisions`), dan penulisan log audit berantai.
+```bash
+python3 -m saringaman.owner_signer sign \
+  --key ./owner_keys/owner_ed25519.pem \
+  --digest <64_char_sha256_digest_hex>
+```
 
-8. **Keamanan API (`saringaman/security.py`, `saringaman/app.py`)**
-   - *Hashing* kata sandi `scrypt` (*salt* acak 16-byte, perbandingan *constant-time*).
-   - Token *bearer* bertanda tangan HMAC-SHA256 dengan masa berlaku (`exp`).
-   - RBAC dengan peran: `viewer`, `ingestor`, `moderator`, `admin`, dan `owner`.
-   - *Rate limiting* berbasis *sliding window* (`HTTP 429`), validasi input Pydantic ketat, dan *header* keamanan HTTP (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, serta `Cache-Control: no-store` pada `/api/*`).
+Submit the returned base64 signature to `POST /api/cases/{item_id}/signature`.
 
-## Struktur Proyek
+## Honest Limitations
 
-```text
-saringaman/
-├── __init__.py
-├── config.py           # Konfigurasi berbasis environment variable
-├── security.py         # Autentikasi, scrypt, token HMAC, RBAC, rate limiter
-├── privacy.py          # Redaksi PII (UU PDP) & sanitasi respons per peran
-├── detection.py        # Aho-Corasick ternormalisasi & pelacak pengirim berulang
-├── ai_classifier.py    # Klien HTTP API AI nyata (OpenAI-compatible & Gemini)
-├── queue_manager.py    # Override, Max-Heap priority queue, audit acak 5–10%
-├── crypto.py           # AES-256-GCM keyring, SHA-256 kanonik, Ed25519, tripwire, audit chain
-├── osint.py            # OSINT pasif dengan proteksi SSRF & minimisasi data
-├── db.py               # Repositori PostgreSQL & SQLite + migrasi + transaksi
-├── schemas.py          # Skema validasi Pydantic
-├── app.py              # Aplikasi FastAPI & wiring seluruh modul
-└── owner_signer.py     # CLI penandatanganan Ed25519 di luar server
-migrations/
-├── postgres/001_initial_schema.sql
-└── sqlite/001_initial_schema.sql
-static/index.html       # Dasbor statis dasar (login & daftar kasus teredaksi)
-tests/test_saringaman.py
-app.py                  # Entrypoint ASGI (uvicorn app:app)
-proof_of_concept.py     # Demo end-to-end berbasis modul asli
-requirements.txt
-.env.example
+- Post-capture cryptographic proofs guarantee integrity after SaringAman receives content, not the authenticity of screenshots altered before upload.
+- Long-term quantum threat mitigation (Grover on symmetric keys, Shor on Ed25519) will require future migration to post-quantum signatures (e.g., ML-DSA).
+- In environments without a running PostgreSQL server or `psycopg` installed, the test suite and local server run against the SQLite backend (`migrations/sqlite/001_initial_schema.sql`). PostgreSQL schema/migration files are provided in `migrations/postgres/001_initial_schema.sql` and wired into `DatabaseRepository`.

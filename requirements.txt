@@ -1,0 +1,13 @@
+# Core runtime dependencies (verified installed in this environment)
+fastapi>=0.110.0
+uvicorn>=0.27.0
+cryptography>=38.0.0
+httpx>=0.23.3
+pydantic>=2.0.0
+python-dotenv>=1.0.0
+
+# Optional production PostgreSQL driver (install when using DATABASE_URL=postgresql://...)
+# psycopg[binary]>=3.1.0
+
+# Optional test runner (tests run out of the box with stdlib unittest as well)
+# pytest>=8.0.0
